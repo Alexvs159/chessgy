@@ -1,6 +1,7 @@
 // Startup loading screen: downloads the big assets once, with a progress bar,
 // before the game starts. The overlay itself is inline in index.html so it
 // shows before this bundle has even arrived.
+import { t } from './i18n.ts';
 
 const el = document.getElementById('loader');
 const fill = el?.querySelector<HTMLElement>('.loader-fill');
@@ -49,12 +50,12 @@ function update(text: string) {
  */
 export async function preload(wasmUrl: string, images: string[]): Promise<string> {
   piecesTotal = images.length || 1;
-  update('Loading engine…');
+  update(t('loader.engine'));
   try {
     const [wasm] = await Promise.all([
-      download(wasmUrl, (n) => { wasmBytes = n; update('Loading engine…'); }),
+      download(wasmUrl, (n) => { wasmBytes = n; update(t('loader.engine')); }),
       ...images.map((src) =>
-        download(src, () => {}).then(() => { piecesDone++; update('Loading engine…'); })),
+        download(src, () => {}).then(() => { piecesDone++; update(t('loader.engine')); })),
     ]);
     return URL.createObjectURL(new Blob([wasm], { type: 'application/wasm' }));
   } catch (err) {
@@ -66,14 +67,14 @@ export async function preload(wasmUrl: string, images: string[]): Promise<string
 /** Advance the bar as each engine reports ready, then fade the overlay out. */
 export async function waitForEngines(ready: Promise<void>[]) {
   enginesTotal = ready.length || 1;
-  update('Starting engine…');
-  await Promise.all(ready.map((p) => p.then(() => { enginesDone++; update('Starting engine…'); })));
+  update(t('loader.starting'));
+  await Promise.all(ready.map((p) => p.then(() => { enginesDone++; update(t('loader.starting')); })));
   el?.classList.add('done');
   setTimeout(() => el?.remove(), 400);
 }
 
 function fail(err: unknown) {
   el?.classList.add('error');
-  if (label) label.textContent = 'Could not load the engine. Check your connection and reload the page.';
+  if (label) label.textContent = t('loader.failed');
   console.error(err);
 }

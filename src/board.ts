@@ -2,6 +2,7 @@
 import type { Color } from 'chess.js';
 import type { Board, Control, Tone } from './attacks.ts';
 import { sqIdx, sqName } from './attacks.ts';
+import { t } from './i18n.ts';
 import type { Safety } from './helpers.ts';
 
 /** A target square; `premove` marks one queued for after the opponent's move. */
@@ -246,17 +247,17 @@ export class BoardView {
         close(null);
       };
       window.addEventListener('keydown', onKey, true);
-      const names: Record<string, string> = { q: 'Queen', n: 'Knight', r: 'Rook', b: 'Bishop' };
-      for (const t of ['q', 'n', 'r', 'b']) {
+      const names: Record<string, string> = { q: t('promo.q'), n: t('promo.n'), r: t('promo.r'), b: t('promo.b') };
+      for (const pc of ['q', 'n', 'r', 'b']) {
         const btn = document.createElement('button');
         btn.className = 'promo-choice';
-        btn.title = btn.ariaLabel = names[t];
+        btn.title = btn.ariaLabel = names[pc];
         const img = document.createElement('img');
-        img.src = ASSET({ type: t, color });
+        img.src = ASSET({ type: pc, color });
         img.alt = '';
         btn.append(img);
         btn.addEventListener('pointerdown', (e) => e.stopPropagation());
-        btn.addEventListener('click', () => close(t));
+        btn.addEventListener('click', () => close(pc));
         box.append(btn);
       }
       this.promo.append(box);

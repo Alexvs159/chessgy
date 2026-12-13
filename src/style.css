@@ -81,6 +81,21 @@ svg { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor; s
 .soundbtn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .soundbtn .mute, .soundbtn.on .wave { display: inline; }
 .soundbtn .wave, .soundbtn.on .mute { display: none; }
+.langbtn {
+  width: 40px;
+  height: 34px;
+  flex: none;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 17px;
+  color: var(--muted);
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.4px;
+}
+.langbtn:hover { color: var(--text); background: var(--card-2); }
+.langbtn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .newgame { display: flex; align-items: center; gap: 6px; height: 34px; flex: none; }
 
 /* popovers (new game, helper options) */
@@ -380,7 +395,8 @@ polygon.arrow-hint, polygon.arrow-best { fill: #3c84e6; stroke: #3c84e6; }
 }
 .message .pgn { white-space: pre-wrap; font-size: 12px; margin: 0; user-select: all; }
 
-.actions { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-bottom: 10px; }
+.actions { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; margin-bottom: 10px; }
+.actions .btn { white-space: normal; line-height: 1.25; hyphens: auto; overflow-wrap: break-word; }
 
 .btn {
   background: var(--card-2);
@@ -498,20 +514,20 @@ polygon.arrow-hint, polygon.arrow-best { fill: #3c84e6; stroke: #3c84e6; }
 
   body {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) auto auto;
+    grid-template-columns: minmax(0, 1fr) auto auto auto;
     grid-template-areas:
-      'logo    sound   newgame'
-      'mattop  mattop  mattop'
-      'board   board   board'
-      'matbot  matbot  matbot'
-      'moves   nav     nav'
-      'status  status  status'
-      'message message message'
-      'actions actions actions'
-      'helpers helpers helpers'
-      'footer  footer  footer'
-      '.       .       .'
-      'foot    foot    foot';
+      'logo    lang     sound   newgame'
+      'mattop  mattop   mattop  mattop'
+      'board   board    board   board'
+      'matbot  matbot   matbot  matbot'
+      'moves   moves    nav     nav'
+      'status  status   status  status'
+      'message message  message message'
+      'actions actions   actions actions'
+      'helpers helpers  helpers helpers'
+      'footer  footer   footer  footer'
+      '.       .        .       .'
+      'foot    foot     foot    foot';
     grid-template-rows: repeat(10, auto) 1fr auto;
     gap: 8px;
     /* as wide as the board, but no narrower than a phone when the board shrinks on short screens */
@@ -559,7 +575,7 @@ polygon.arrow-hint, polygon.arrow-best { fill: #3c84e6; stroke: #3c84e6; }
     scrollbar-width: none;
   }
   .moves::-webkit-scrollbar { display: none; }
-  .moves:empty::before { content: 'No moves yet'; color: var(--muted); padding: 0 6px; }
+  .moves:empty::before { content: attr(data-empty); color: var(--muted); padding: 0 6px; }
   .moves li { display: flex; align-items: baseline; flex: none; padding: 0 2px; }
   .moves li:nth-child(even) { background: none; }
   .moves .num { padding-left: 4px; }
@@ -571,6 +587,7 @@ polygon.arrow-hint, polygon.arrow-best { fill: #3c84e6; stroke: #3c84e6; }
 
   .status { grid-area: status; align-self: center; margin: 0 0 0 12px; font-size: 15px; }
   .soundbtn { grid-area: sound; align-self: end; width: 36px; height: 36px; }
+  .langbtn { grid-area: lang; align-self: end; height: 36px; }
   .newgame { grid-area: newgame; align-self: end; height: 36px; padding: 0 12px; margin: 8px 10px 0 0; }
   .newgame span { display: inline; }
 
@@ -578,7 +595,7 @@ polygon.arrow-hint, polygon.arrow-best { fill: #3c84e6; stroke: #3c84e6; }
   .message .why .tip { max-width: min(260px, 80vw); }
 
   .actions { grid-area: actions; margin: 0 10px; }
-  .actions .btn { height: 42px; }
+  .actions .btn { min-height: 42px; }
 
   .helperbar { grid-area: helpers; gap: 6px; margin: 0 10px; }
   .hgroup { flex: none; }

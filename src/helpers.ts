@@ -75,10 +75,6 @@ export function sanOf(fen: string, uci: string): string {
   }
 }
 
-export const PIECE_NAMES: Record<string, string> = {
-  p: 'pawn', n: 'knight', b: 'bishop', r: 'rook', q: 'queen', k: 'king',
-};
-
 /**
  * Squares a premove may target, as on lichess: the piece's own geometry on an
  * empty board, since by the time it is played the position will have changed.

@@ -4,9 +4,10 @@ import { ASSET, BoardView, type Arrow, type Dest, type Mark } from './board.ts';
 import { boardFromChess, controlMap, hangingPieces, safetyMap, sqName } from './attacks.ts';
 import { Engine, formatScore, toCp, winPct, type Job, type SearchResult } from './engine.ts';
 import {
-  PIECE_NAMES, VERDICT_GLYPH, materialDiff, moveSafety, nullMoveFen, premoveDests, sanOf, uciToMove, verdictFor,
+  VERDICT_GLYPH, materialDiff, moveSafety, nullMoveFen, premoveDests, sanOf, uciToMove, verdictFor,
   type Verdict,
 } from './helpers.ts';
+import { applyTranslations, detectLang, getLang, otherLang, pieceName, setLang, t, type Lang } from './i18n.ts';
 import { preload, waitForEngines } from './loader.ts';
 import { play as playSound, playMove, setSoundEnabled, unlockAudio } from './sound.ts';
 
@@ -32,6 +33,7 @@ const LEVELS = [
 type Settings = {
   color: 'w' | 'b' | 'random';
   level: number;
+  lang: Lang;
   control: boolean;
   controlNumbers: boolean;
   hanging: boolean;
@@ -45,7 +47,7 @@ type Settings = {
 };
 
 const DEFAULTS: Settings = {
-  color: 'w', level: 3, control: true, controlNumbers: false, hanging: true, threats: true,
+  color: 'w', level: 3, lang: 'en', control: true, controlNumbers: false, hanging: true, threats: true,
   safeMoves: false, evalBar: false, feedback: true, antiBlunder: true, strict: false,
   sound: true,
 };
@@ -67,6 +69,11 @@ if (stored.v !== SETTINGS_VERSION) {
 }
 // Older versions stored anti-blunder as 'off' | 'warn' | 'block'.
 settings.antiBlunder = settings.antiBlunder === true || (settings.antiBlunder as unknown) === 'warn' || (settings.antiBlunder as unknown) === 'block';
+// Interface language: saved choice, or the browser language on first visit.
+setLang(settings.lang === 'ru' || settings.lang === 'en' ? settings.lang : detectLang());
+settings.lang = getLang();
+applyTranslations();
+document.documentElement.lang = settings.lang;
 const chess = new Chess();
 setSoundEnabled(settings.sound);
 unlockAudio();
@@ -180,12 +187,12 @@ function checkSquare(pos: Chess): string | null {
 }
 
 function gameResultText(): string | null {
-  if (result) return result;
-  if (chess.isCheckmate()) return chess.turn() === userColor ? 'Checkmate. You lost.' : 'Checkmate. You won!';
-  if (chess.isStalemate()) return 'Draw by stalemate.';
-  if (chess.isThreefoldRepetition()) return 'Draw by threefold repetition.';
-  if (chess.isInsufficientMaterial()) return 'Draw by insufficient material.';
-  if (chess.isDraw()) return 'Draw by the fifty-move rule.';
+  if (result) return t('result.resigned');
+  if (chess.isCheckmate()) return chess.turn() === userColor ? t('result.mateLost') : t('result.mateWon');
+  if (chess.isStalemate()) return t('result.stalemate');
+  if (chess.isThreefoldRepetition()) return t('result.repetition');
+  if (chess.isInsufficientMaterial()) return t('result.material');
+  if (chess.isDraw()) return t('result.fifty');
   return null;
 }
 
@@ -247,16 +254,16 @@ function renderMaterial(pos = shown()) {
     el.textContent = '';
     const { pieces, score } = diff[color];
     let group: HTMLElement | null = null;
-    pieces.forEach((t, i) => {
-      if (t !== pieces[i - 1]) {
+    pieces.forEach((type, i) => {
+      if (type !== pieces[i - 1]) {
         group = document.createElement('span');
         group.className = 'mat-group';
         el.append(group);
       }
       const img = document.createElement('img');
       // Lichess convention: show the captured pieces in their own color.
-      img.src = ASSET({ type: t, color: color === 'w' ? 'b' : 'w' });
-      img.alt = PIECE_NAMES[t];
+      img.src = ASSET({ type, color: color === 'w' ? 'b' : 'w' });
+      img.alt = pieceName(type);
       group!.append(img);
     });
     if (score) {
@@ -333,12 +340,11 @@ function renderStatus() {
   const el = $('#status');
   const over = gameResultText();
   if (over) el.textContent = over;
-  else if (busy) el.textContent = 'Checking your move…';
-  else if (isUserTurn()) el.textContent = chess.inCheck() ? 'Your move: you are in check!' : 'Your move';
-  else el.textContent = 'Engine is thinking…';
+  else if (busy) el.textContent = t('status.checking');
+  else if (isUserTurn()) el.textContent = chess.inCheck() ? t('status.youCheck') : t('status.you');
+  else el.textContent = t('status.them');
   el.className = `status ${over ? 'over' : isUserTurn() ? 'you' : 'them'}`;
-  $('#assists').textContent =
-    `Hints ${assists.hints} · Takebacks ${assists.takebacks} · Blunders stopped ${assists.saved}`;
+  $('#assists').textContent = t('assists', { h: assists.hints, t: assists.takebacks, s: assists.saved });
 }
 
 function renderEval() {
@@ -423,16 +429,13 @@ async function evaluateMove(fen: string, uci: string): Promise<MoveEval | null> 
   let why: string;
   const afterFen = (() => { const c = new Chess(fen); c.move(uciToMove(uci)); return c.fen(); })();
   const reply = line.pv[1] ? sanOf(afterFen, line.pv[1]) : null;
-  if (line.score.mate !== undefined && line.score.mate < 0) why = `it allows mate in ${-line.score.mate}`;
-  else if (bestLine.score.mate !== undefined && bestLine.score.mate > 0) why = 'it misses a forced mate';
-  else why = `the evaluation goes from ${formatScore(bestLine.score)} to ${formatScore(line.score)}`;
-  if (reply) why += `. Watch out for <b>${reply}</b>`;
+  if (line.score.mate !== undefined && line.score.mate < 0) why = t('why.mateIn', { n: -line.score.mate });
+  else if (bestLine.score.mate !== undefined && bestLine.score.mate > 0) why = t('why.missedMate');
+  else why = t('why.evalDrop', { a: formatScore(bestLine.score), b: formatScore(line.score) });
+  if (reply) why += t('why.watchOut', { move: reply });
   return { verdict: verdictFor(drop, false), drop, bestSan, replyUci: line.pv[1], why };
 }
 
-const VERDICT_TEXT: Record<Verdict, string> = {
-  best: 'Best move!', good: 'Good move.', inaccuracy: 'Inaccuracy.', mistake: 'Mistake.', blunder: 'Blunder!',
-};
 const VERDICT_KIND: Record<Verdict, 'good' | 'info' | 'warn' | 'bad'> = {
   best: 'good', good: 'good', inaccuracy: 'info', mistake: 'warn', blunder: 'bad',
 };
@@ -440,17 +443,16 @@ const VERDICT_KIND: Record<Verdict, 'good' | 'info' | 'warn' | 'bad'> = {
 function feedbackMessage(ply: number, ev: MoveEval) {
   const san = meta[ply]?.san ?? '';
   const num = `${Math.floor(ply / 2) + 1}${ply % 2 ? '…' : '.'}`;
-  let text = `<b>${num} ${san}</b>: ${VERDICT_TEXT[ev.verdict]}`;
-  if (ev.verdict !== 'best' && ev.verdict !== 'good') text += ` Best was <b>${ev.bestSan}</b>.`;
+  let text = `<b>${num} ${san}</b>: ${t(`verdict.${ev.verdict}`)}`;
+  if (ev.verdict !== 'best' && ev.verdict !== 'good') text += ` ${t('feedback.bestWas', { move: ev.bestSan })}`;
   setMessage(text, VERDICT_KIND[ev.verdict]);
 }
 
 /** Say the move was stopped; the reason and the refuting reply show only on hovering "Why?". */
 function blockedMessage(san: string, ev: MoveEval) {
-  const label = ev.verdict === 'blunder' ? 'a blunder' : 'a mistake';
   setMessage(
-    `<b>${san}</b> would be ${label}. Try another move. ` +
-      `<span class="why" tabindex="0">Why?<span class="tip" role="tooltip">${ev.why[0].toUpperCase()}${ev.why.slice(1)}.</span></span>`,
+    `${t(ev.verdict === 'blunder' ? 'blocked.blunder' : 'blocked.mistake', { san })}${t('blocked.tryAgain')}` +
+      `<span class="why" tabindex="0">${t('why.title')}<span class="tip" role="tooltip">${ev.why[0].toUpperCase()}${ev.why.slice(1)}.</span></span>`,
     'bad',
   );
   const why = $('#message .why') as HTMLElement;
@@ -612,7 +614,7 @@ async function findThreat() {
   renderHelpers();
   const san = sanOf(nullMoveFen(fen), r.bestmove);
   if (!busy)
-    appendNote(`⚠ Threat: your opponent wants to play <b>${san}</b>${isMate ? ` (mate in ${score.mate})` : ''}.`);
+    appendNote(t('threat.note', { san, mate: isMate ? t('threat.mate', { n: score.mate ?? 0 }) : '' }));
 }
 
 function appendNote(html: string) {
@@ -644,7 +646,7 @@ function newGame() {
   board.setOrientation(userColor);
   player.newGame();
   analyst.newGame();
-  setMessage(userColor === 'w' ? 'You play White. Good luck!' : 'You play Black. Good luck!');
+  setMessage(userColor === 'w' ? t('new.white') : t('new.black'));
   playSound('start');
   positionChanged(false);
 }
@@ -661,7 +663,7 @@ function takeback() {
   } while (chess.history().length && !isUserTurn());
   assists.takebacks++;
   refutation = null;
-  setMessage('Move taken back.');
+  setMessage(t('takeback.done'));
   playSound('move');
   positionChanged(false);
 }
@@ -678,11 +680,11 @@ async function hint() {
   if (hintStage === 1) {
     const piece = chess.get(from as Move['from']);
     hintMark = from;
-    setMessage(`Hint: look at your <b>${PIECE_NAMES[piece?.type ?? 'p']}</b> on <b>${from}</b>. Press Hint again to see the move.`);
+    setMessage(t('hint.piece', { piece: pieceName(piece?.type ?? 'p'), from }));
   } else {
     hintMark = null;
     hintArrow = { from, to, kind: 'hint' };
-    setMessage(`Hint: the engine's best move is <b>${sanOf(fen, r.bestmove)}</b>.`);
+    setMessage(t('hint.move', { san: sanOf(fen, r.bestmove) }));
   }
   save();
   renderHelpers();
@@ -709,7 +711,7 @@ async function copyPgn() {
   c.setHeader('Black', userColor === 'b' ? 'You' : `Stockfish level ${settings.level}`);
   try {
     await navigator.clipboard.writeText(c.pgn());
-    setMessage('PGN copied to the clipboard.', 'good');
+    setMessage(t('pgn.copied'), 'good');
   } catch {
     setMessage(`<pre class="pgn">${c.pgn()}</pre>`);
   }
@@ -792,6 +794,21 @@ $('#btn-flip').addEventListener('click', () => {
 $('#btn-resign').addEventListener('click', resign);
 $('#btn-pgn').addEventListener('click', () => void copyPgn());
 
+// Interface language: one click toggles to the other one.
+const langBtn = $('#btn-lang');
+const renderLang = () => { langBtn.textContent = otherLang().toUpperCase(); };
+renderLang();
+langBtn.addEventListener('click', () => {
+  settings.lang = otherLang();
+  setLang(settings.lang);
+  save();
+  renderLang();
+  document.documentElement.lang = settings.lang;
+  applyTranslations();
+  renderStatus();
+  renderMaterial();
+});
+
 // ---- history navigation ----------------------------------------------------------------
 
 const viewed = () => viewPly ?? meta.length;
@@ -840,7 +857,7 @@ $('#board-wrap').addEventListener('wheel', (e) => {
 
 if (restore()) {
   board.setOrientation(userColor);
-  setMessage('Welcome back. Your game was restored.');
+  setMessage(t('new.restored'));
   epoch++;
   positionChanged(false);
 } else {
