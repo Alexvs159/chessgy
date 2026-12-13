@@ -1,13 +1,16 @@
 import './style.css';
 import { Chess, type Color, type Move } from 'chess.js';
 import { ASSET, BoardView, type Arrow, type Dest, type Mark } from './board.ts';
-import { boardFromChess, controlMap, hangingPieces, safetyMap, sqName } from './attacks.ts';
+import {
+  attackers, boardFromChess, controlMap, hangingPieces, opp, safetyMap, sqIdx, sqName,
+} from './attacks.ts';
+import { apiExplanation, buildExplanation, type HintFacts } from './ai.ts';
 import { Engine, formatScore, toCp, winPct, type Job, type SearchResult } from './engine.ts';
 import {
   VERDICT_GLYPH, materialDiff, moveSafety, nullMoveFen, premoveDests, sanOf, uciToMove, verdictFor,
   type Verdict,
 } from './helpers.ts';
-import { applyTranslations, detectLang, getLang, otherLang, pieceName, setLang, t, type Lang } from './i18n.ts';
+import { applyTranslations, detectLang, getLang, pieceName, setLang, t, type Lang } from './i18n.ts';
 import { preload, waitForEngines } from './loader.ts';
 import { play as playSound, playMove, setSoundEnabled, unlockAudio } from './sound.ts';
 
@@ -44,12 +47,16 @@ type Settings = {
   antiBlunder: boolean;
   strict: boolean;
   sound: boolean;
+  aiApi: boolean;
+  aiEndpoint: string;
+  aiModel: string;
+  aiKey: string;
 };
 
 const DEFAULTS: Settings = {
   color: 'w', level: 3, lang: 'en', control: true, controlNumbers: false, hanging: true, threats: true,
   safeMoves: false, evalBar: false, feedback: true, antiBlunder: true, strict: false,
-  sound: true,
+  sound: true, aiApi: false, aiEndpoint: '', aiModel: '', aiKey: '',
 };
 
 type PlyMeta = { san: string; verdict?: Verdict };
@@ -106,6 +113,8 @@ void waitForEngines([player.ready, analyst.ready]);
 const analyses = new Map<string, Job>();
 let threatJob: Job | null = null;
 let opponentJob: Job | null = null;
+/** Aborted whenever the position changes, dropping a running AI explanation. */
+let aiAbort: AbortController | null = null;
 
 // ---- DOM ------------------------------------------------------------------------
 
@@ -374,6 +383,12 @@ function renderControls() {
   });
   ($('#control-numbers-row') as HTMLElement).classList.toggle('disabled', !settings.control);
   ($('#strict-row') as HTMLElement).classList.toggle('disabled', !settings.antiBlunder);
+  ($('#ai-fields') as HTMLElement).classList.toggle('disabled', !settings.aiApi);
+  document.querySelectorAll<HTMLInputElement>('input[data-field]').forEach((el) => {
+    const key = el.dataset.field as keyof Settings;
+    const fallback = key === 'aiEndpoint' ? t('ai.endpointDefault') : key === 'aiModel' ? t('ai.modelDefault') : '';
+    el.value = String(settings[key] || fallback);
+  });
   document.querySelectorAll<HTMLButtonElement>('[data-toggle]').forEach((el) => {
     const key = el.dataset.toggle as keyof Settings;
     const on = Boolean(settings[key]);
@@ -538,6 +553,8 @@ function positionChanged(animate: boolean) {
   hintArrow = null;
   threat = null;
   threatJob?.cancel();
+  aiAbort?.abort();
+  aiAbort = null;
   save();
   render(animate && viewPly === null);
 
@@ -596,6 +613,20 @@ async function engineMove() {
   positionChanged(true);
 }
 
+type Threat = { san: string; uci: string; mateIn?: number };
+
+/** What the opponent would play if we passed, when it wins ≥1.5 pawns or mates. */
+async function threatOf(fen: string, curCp: number, e: number): Promise<Threat | null> {
+  if (new Chess(fen).inCheck()) return null; // a pass would leave the king capturable
+  threatJob = analyst.search(nullMoveFen(fen), `go depth ${THREAT_DEPTH}`);
+  const r = await threatJob.promise;
+  if (epoch !== e || r.cancelled || !r.bestmove || !r.lines[0]) return null;
+  const score = r.lines[0].score;
+  const isMate = score.mate !== undefined && score.mate > 0;
+  if (!isMate && toCp(score) + curCp < THREAT_MIN_GAIN) return null;
+  return { san: sanOf(nullMoveFen(fen), r.bestmove), uci: r.bestmove, mateIn: isMate ? score.mate : undefined };
+}
+
 /** "What would the opponent play if it were their move again?" */
 async function findThreat() {
   if (!settings.threats || chess.inCheck() || !isUserTurn() || gameOver()) return;
@@ -603,18 +634,12 @@ async function findThreat() {
   const fen = chess.fen();
   const cur = await analyse(fen);
   if (epoch !== e || cur.cancelled || !cur.lines[0]) return;
-  threatJob = analyst.search(nullMoveFen(fen), `go depth ${THREAT_DEPTH}`);
-  const r = await threatJob.promise;
-  if (epoch !== e || r.cancelled || !r.bestmove || !r.lines[0]) return;
-  const score = r.lines[0].score;
-  const gain = toCp(score) + toCp(cur.lines[0].score);
-  const isMate = score.mate !== undefined && score.mate > 0;
-  if (!isMate && gain < THREAT_MIN_GAIN) return;
-  threat = { from: r.bestmove.slice(0, 2), to: r.bestmove.slice(2, 4), kind: 'threat' };
+  const th = await threatOf(fen, toCp(cur.lines[0].score), e);
+  if (epoch !== e || !th) return;
+  threat = { from: th.uci.slice(0, 2), to: th.uci.slice(2, 4), kind: 'threat' };
   renderHelpers();
-  const san = sanOf(nullMoveFen(fen), r.bestmove);
   if (!busy)
-    appendNote(t('threat.note', { san, mate: isMate ? t('threat.mate', { n: score.mate ?? 0 }) : '' }));
+    appendNote(t('threat.note', { san: th.san, mate: th.mateIn ? t('threat.mate', { n: th.mateIn }) : '' }));
 }
 
 function appendNote(html: string) {
@@ -674,21 +699,93 @@ async function hint() {
   const fen = chess.fen();
   const r = await analyse(fen);
   if (epoch !== e || !r.bestmove) return;
-  const from = r.bestmove.slice(0, 2), to = r.bestmove.slice(2, 4);
+  const best = r.bestmove;
+  const from = best.slice(0, 2), to = best.slice(2, 4);
   hintStage = Math.min(hintStage + 1, 2);
   assists.hints++;
   if (hintStage === 1) {
     const piece = chess.get(from as Move['from']);
     hintMark = from;
-    setMessage(t('hint.piece', { piece: pieceName(piece?.type ?? 'p'), from }));
+    setMessage(t('hint.piece', { piece: t(`piece.acc.${piece?.type ?? 'p'}`), from }));
   } else {
     hintMark = null;
     hintArrow = { from, to, kind: 'hint' };
-    setMessage(t('hint.move', { san: sanOf(fen, r.bestmove) }));
+    setMessage(t('hint.move', { san: sanOf(fen, best) }));
+    const cpBefore = r.lines[0] ? toCp(r.lines[0].score) : 0;
+    void explainHint(fen, best, cpBefore, epoch);
   }
   save();
   renderHelpers();
   renderStatus();
+}
+
+/**
+ * Second press on Hint: an explanation assembled from facts the app has
+ * already computed — instant and offline. With the online-AI option enabled
+ * the same facts go to the configured chat API to be rephrased; on failure
+ * the local text simply stays.
+ */
+async function explainHint(fen: string, best: string, cpBefore: number, e: number) {
+  const from = best.slice(0, 2);
+  const mv = chess.moves({ square: from as Move['from'], verbose: true }).find((m) => m.from === from && m.to === best.slice(2, 4));
+  const after = new Chess(fen);
+  after.move(uciToMove(best));
+  const fenAfter = after.fen();
+  const before = boardFromChess(chess);
+  const afterBoard = boardFromChess(after);
+  const me = userColor, them = opp(me);
+
+  const afterEval = await analyse(fenAfter);
+  if (epoch !== e) return;
+  const cpAfter = afterEval.lines[0] ? -toCp(afterEval.lines[0].score) : 0;
+  // Null-move threats; skipped when the side to move is in check (a pass
+  // would leave its king capturable, the position would be illegal).
+  const threatBefore = await threatOf(fen, cpBefore, e);
+  const threatAfter = await threatOf(fenAfter, afterEval.lines[0] ? toCp(afterEval.lines[0].score) : 0, e);
+  if (epoch !== e) return;
+
+  const hangingBefore = new Set(hangingPieces(before).filter((h) => h.color === me).map((h) => h.sq));
+  const fromIdx = sqIdx(from);
+  const facts: HintFacts = {
+    lang: settings.lang,
+    fen,
+    side: userColor === 'w' ? 'White' : 'Black',
+    san: mv?.san ?? sanOf(fen, best),
+    piece: before[fromIdx]?.type ?? 'p',
+    from,
+    captured: mv?.captured,
+    mate: after.isCheckmate(),
+    check: after.inCheck(),
+    defended: [...hangingBefore].filter((sq) => !hangingPieces(afterBoard).some((h) => h.sq === sq))
+      .map((sq) => ({ piece: before[sq]!.type, sq: sqName(sq) })),
+    attacked: hangingPieces(afterBoard)
+      .filter((h) => h.color === them && attackers(afterBoard, h.sq, me).includes(fromIdx))
+      .map((h) => ({ piece: afterBoard[h.sq]!.type, sq: sqName(h.sq) })),
+    threatBefore: threatBefore?.san,
+    threatAfter: threatAfter?.san,
+  };
+  const evalLine = t('ai.eval', { a: formatScore({ cp: cpBefore }), b: formatScore({ cp: cpAfter }) });
+  let text = buildExplanation(facts);
+  let label = '';
+  let apiErr: string | null = null;
+  if (settings.aiApi && settings.aiKey) {
+    aiAbort = new AbortController();
+    const api = await apiExplanation(facts, {
+      endpoint: settings.aiEndpoint || t('ai.endpointDefault'),
+      key: settings.aiKey,
+      model: settings.aiModel || t('ai.modelDefault'),
+    }, aiAbort.signal);
+    if (epoch !== e) return;
+    if (api.ok) {
+      text = api.text;
+      label = `<b>${t('ai.label')}</b> `;
+    } else {
+      apiErr = api.error;
+    }
+  }
+  // Set the message first: appendNote adds to the panel, setMessage rewrites it.
+  setMessage(`${label}${text}<div class="note">${evalLine}</div>`, 'info');
+  if (apiErr) appendNote(t('ai.apiFailed', { err: apiErr }));
 }
 
 function resign() {
@@ -723,6 +820,13 @@ function settingChanged(key: keyof Settings) {
   save();
   renderControls();
   renderHelpers();
+  if (key === 'lang') {
+    setLang(settings.lang);
+    document.documentElement.lang = settings.lang;
+    applyTranslations();
+    renderStatus();
+    renderMaterial();
+  }
   if (key === 'evalBar') renderEval();
   if (key === 'threats' && settings.threats) void findThreat();
   if (key === 'safeMoves') board.deselect();
@@ -737,6 +841,15 @@ document.querySelectorAll<HTMLInputElement>('input[data-setting]').forEach((el) 
     const key = el.dataset.setting as keyof Settings;
     (settings as Record<string, unknown>)[key] = el.checked;
     settingChanged(key);
+  });
+});
+
+// Text fields (AI endpoint / model / key) are saved without touching the board.
+document.querySelectorAll<HTMLInputElement>('input[data-field]').forEach((el) => {
+  el.addEventListener('change', () => {
+    const key = el.dataset.field as keyof Settings;
+    (settings as Record<string, unknown>)[key] = el.value.trim();
+    save();
   });
 });
 
@@ -793,21 +906,6 @@ $('#btn-flip').addEventListener('click', () => {
 });
 $('#btn-resign').addEventListener('click', resign);
 $('#btn-pgn').addEventListener('click', () => void copyPgn());
-
-// Interface language: one click toggles to the other one.
-const langBtn = $('#btn-lang');
-const renderLang = () => { langBtn.textContent = otherLang().toUpperCase(); };
-renderLang();
-langBtn.addEventListener('click', () => {
-  settings.lang = otherLang();
-  setLang(settings.lang);
-  save();
-  renderLang();
-  document.documentElement.lang = settings.lang;
-  applyTranslations();
-  renderStatus();
-  renderMaterial();
-});
 
 // ---- history navigation ----------------------------------------------------------------
 
