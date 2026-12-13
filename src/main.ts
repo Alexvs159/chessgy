@@ -254,7 +254,8 @@ function renderMaterial(pos = shown()) {
         el.append(group);
       }
       const img = document.createElement('img');
-      img.src = ASSET({ type: t, color: 'w' });
+      // Lichess convention: show the captured pieces in their own color.
+      img.src = ASSET({ type: t, color: color === 'w' ? 'b' : 'w' });
       img.alt = PIECE_NAMES[t];
       group!.append(img);
     });
@@ -692,6 +693,8 @@ function resign() {
   if (gameOver()) return;
   opponentJob?.cancel();
   setPremove(null);
+  // An anti-blunder check in flight is abandoned when the epoch moves on.
+  busy = false;
   result = 'You resigned.';
   positionChanged(false);
 }
