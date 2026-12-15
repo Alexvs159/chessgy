@@ -1,6 +1,6 @@
 {
   "name": "chessgy",
-  "version": "0.1.0",
+  "version": "0.2.2",
   "description": "Play chess against Stockfish in your browser, with optional training helpers.",
   "license": "GPL-3.0-or-later",
   "private": true,
