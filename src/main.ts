@@ -77,7 +77,7 @@ if (stored.v !== SETTINGS_VERSION) {
 // Older versions stored anti-blunder as 'off' | 'warn' | 'block'.
 settings.antiBlunder = settings.antiBlunder === true || (settings.antiBlunder as unknown) === 'warn' || (settings.antiBlunder as unknown) === 'block';
 // Interface language: saved choice, or the browser language on first visit.
-setLang(settings.lang === 'ru' || settings.lang === 'en' ? settings.lang : detectLang());
+setLang(stored.lang === 'ru' || stored.lang === 'en' ? stored.lang : detectLang());
 settings.lang = getLang();
 applyTranslations();
 document.documentElement.lang = settings.lang;
@@ -115,6 +115,8 @@ let threatJob: Job | null = null;
 let opponentJob: Job | null = null;
 /** Aborted whenever the position changes, dropping a running AI explanation. */
 let aiAbort: AbortController | null = null;
+/** The hint explanation's own threat search, cancelled with the position. */
+let hintJob: Job | null = null;
 
 // ---- DOM ------------------------------------------------------------------------
 
@@ -401,6 +403,11 @@ function renderControls() {
   ($('#btn-resign') as HTMLButtonElement).disabled = gameOver() || chess.history().length < 2;
 }
 
+/** Text from outside the app (an API reply or error) must not become markup. */
+function escapeHtml(s: string): string {
+  return s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+}
+
 function setMessage(html: string, kind: 'info' | 'good' | 'warn' | 'bad' = 'info') {
   const el = $('#message');
   el.className = `message ${kind}`;
@@ -555,6 +562,8 @@ function positionChanged(animate: boolean) {
   threatJob?.cancel();
   aiAbort?.abort();
   aiAbort = null;
+  hintJob?.cancel();
+  hintJob = null;
   save();
   render(animate && viewPly === null);
 
@@ -616,10 +625,13 @@ async function engineMove() {
 type Threat = { san: string; uci: string; mateIn?: number };
 
 /** What the opponent would play if we passed, when it wins ≥1.5 pawns or mates. */
-async function threatOf(fen: string, curCp: number, e: number): Promise<Threat | null> {
+async function threatOf(
+  fen: string, curCp: number, e: number, track: (job: Job) => void,
+): Promise<Threat | null> {
   if (new Chess(fen).inCheck()) return null; // a pass would leave the king capturable
-  threatJob = analyst.search(nullMoveFen(fen), `go depth ${THREAT_DEPTH}`);
-  const r = await threatJob.promise;
+  const job = analyst.search(nullMoveFen(fen), `go depth ${THREAT_DEPTH}`);
+  track(job);
+  const r = await job.promise;
   if (epoch !== e || r.cancelled || !r.bestmove || !r.lines[0]) return null;
   const score = r.lines[0].score;
   const isMate = score.mate !== undefined && score.mate > 0;
@@ -634,7 +646,7 @@ async function findThreat() {
   const fen = chess.fen();
   const cur = await analyse(fen);
   if (epoch !== e || cur.cancelled || !cur.lines[0]) return;
-  const th = await threatOf(fen, toCp(cur.lines[0].score), e);
+  const th = await threatOf(fen, toCp(cur.lines[0].score), e, (j) => { threatJob = j; });
   if (epoch !== e || !th) return;
   threat = { from: th.uci.slice(0, 2), to: th.uci.slice(2, 4), kind: 'threat' };
   renderHelpers();
@@ -738,11 +750,13 @@ async function explainHint(fen: string, best: string, cpBefore: number, e: numbe
   const afterEval = await analyse(fenAfter);
   if (epoch !== e) return;
   const cpAfter = afterEval.lines[0] ? -toCp(afterEval.lines[0].score) : 0;
-  // Null-move threats; skipped when the side to move is in check (a pass
-  // would leave its king capturable, the position would be illegal).
-  const threatBefore = await threatOf(fen, cpBefore, e);
-  const threatAfter = await threatOf(fenAfter, afterEval.lines[0] ? toCp(afterEval.lines[0].score) : 0, e);
+  // The opponent's null-move threat before the move (skipped when we are in
+  // check: a pass would leave the king capturable). It still stands after the
+  // move when it is the opponent's best reply to it; otherwise it is defused.
+  const threatBefore = await threatOf(fen, cpBefore, e, (j) => { hintJob = j; });
   if (epoch !== e) return;
+  const threatAfter = threatBefore && afterEval.bestmove === threatBefore.uci
+    ? sanOf(fenAfter, threatBefore.uci) : undefined;
 
   const hangingBefore = new Set(hangingPieces(before).filter((h) => h.color === me).map((h) => h.sq));
   const fromIdx = sqIdx(from);
@@ -762,7 +776,7 @@ async function explainHint(fen: string, best: string, cpBefore: number, e: numbe
       .filter((h) => h.color === them && attackers(afterBoard, h.sq, me).includes(fromIdx))
       .map((h) => ({ piece: afterBoard[h.sq]!.type, sq: sqName(h.sq) })),
     threatBefore: threatBefore?.san,
-    threatAfter: threatAfter?.san,
+    threatAfter,
   };
   const evalLine = t('ai.eval', { a: formatScore({ cp: cpBefore }), b: formatScore({ cp: cpAfter }) });
   let text = buildExplanation(facts);
@@ -777,7 +791,7 @@ async function explainHint(fen: string, best: string, cpBefore: number, e: numbe
     }, aiAbort.signal);
     if (epoch !== e) return;
     if (api.ok) {
-      text = api.text;
+      text = escapeHtml(api.text);
       label = `<b>${t('ai.label')}</b> `;
     } else {
       apiErr = api.error;
@@ -785,7 +799,7 @@ async function explainHint(fen: string, best: string, cpBefore: number, e: numbe
   }
   // Set the message first: appendNote adds to the panel, setMessage rewrites it.
   setMessage(`${label}${text}<div class="note">${evalLine}</div>`, 'info');
-  if (apiErr) appendNote(t('ai.apiFailed', { err: apiErr }));
+  if (apiErr) appendNote(t('ai.apiFailed', { err: escapeHtml(apiErr) }));
 }
 
 function resign() {

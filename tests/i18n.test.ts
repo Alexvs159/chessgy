@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { LANGS, STRINGS, detectLang, otherLang, setLang, t } from '../src/i18n.ts';
+import { LANGS, STRINGS, detectLang, setLang, t } from '../src/i18n.ts';
 
 test('every key exists in every language', () => {
   const [first, ...rest] = LANGS;
@@ -35,10 +35,6 @@ test('t falls back to English, then to the key itself', () => {
   setLang('en');
 });
 
-test('detectLang and otherLang', () => {
-  assert.equal(otherLang(), 'ru');
-  setLang('ru');
-  assert.equal(otherLang(), 'en');
-  setLang('en');
+test('detectLang returns a supported language', () => {
   assert.ok(['en', 'ru'].includes(detectLang()));
 });

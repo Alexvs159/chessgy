@@ -327,11 +327,6 @@ export function detectLang(): Lang {
     : 'en');
 }
 
-/** Other language in LANGS, for a toggle button. */
-export function otherLang(): Lang {
-  return LANGS[(LANGS.indexOf(lang) + 1) % LANGS.length];
-}
-
 /** Translate `key` with `{name}` interpolation, falling back to English. */
 export function t(key: string, params?: Record<string, string | number>): string {
   let s = STRINGS[lang][key] ?? STRINGS.en[key] ?? key;
